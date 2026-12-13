@@ -1,7 +1,7 @@
 /* 레트로 캠 — 모든 처리는 기기 안에서만 합니다. 네트워크 요청 없음. */
 'use strict';
 
-const APP_VERSION = 'v3';
+const APP_VERSION = 'v4';
 const $ = (s) => document.querySelector(s);
 
 /* ---------------- 설정 ---------------- */
@@ -129,7 +129,7 @@ function vhsLines(d) {
 function drawVhsStamp(ctx, W, H, date) {
   const short = Math.min(W, H);
   const long = Math.max(W, H);
-  const pitch = short * 0.0088;
+  const pitch = short * 0.0062;
   const [l1, l2] = vhsLines(date);
   const a = dotText(l1, pitch, STYLE_VHS);
   const b = dotText(l2, pitch, STYLE_VHS);
