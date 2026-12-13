@@ -1,7 +1,7 @@
 /* 레트로 캠 — 모든 처리는 기기 안에서만 합니다. 네트워크 요청 없음. */
 'use strict';
 
-const APP_VERSION = 'v2';
+const APP_VERSION = 'v3';
 const $ = (s) => document.querySelector(s);
 
 /* ---------------- 설정 ---------------- */
@@ -106,7 +106,7 @@ function dotText(str, pitch, st) {
 /* 이미지 안에서 날짜를 놓을 위치(오른쪽 아래) */
 function drawFilmStamp(ctx, W, H, date) {
   const short = Math.min(W, H);
-  const pitch = short * 0.0062;
+  const pitch = short * 0.0054;
   const t = dotText(filmDateText(date), pitch, STYLE_FILM);
   const mx = short * 0.055, my = short * 0.05;
   ctx.drawImage(t.cv, W - mx - t.w - t.pad, H - my - t.h - t.pad);

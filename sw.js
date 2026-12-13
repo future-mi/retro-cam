@@ -1,6 +1,6 @@
 // 레트로 캠 서비스 워커: 앱 파일만 기기에 저장해 오프라인에서도 실행되게 합니다.
 // 사진·동영상은 절대 여기를 거치지 않으며, 같은 주소(자기 사이트) 외의 요청은 다루지 않습니다.
-const VERSION = 'retrocam-v2';
+const VERSION = 'retrocam-v3';
 const ASSETS = [
   './',
   './index.html',
