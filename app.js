@@ -1,7 +1,7 @@
 /* 레트로 캠 — 모든 처리는 기기 안에서만 합니다. 네트워크 요청 없음. */
 'use strict';
 
-const APP_VERSION = 'v6';
+const APP_VERSION = 'v7';
 const $ = (s) => document.querySelector(s);
 
 /* ---------------- 설정 ---------------- */
@@ -419,22 +419,24 @@ function stopStream() {
   if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
   state.stream = null;
 }
+/* 마이크는 카메라와 따로 한 번만 켜 두고 계속 씁니다. (모드를 바꿀 때마다 다시 허용을 묻지 않도록) */
+function audioLive() { return state.audio && state.audio.getAudioTracks().some((t) => t.readyState === 'live'); }
+async function ensureAudio() {
+  if (!settings.get('mic') || audioLive()) return;
+  try { state.audio = await navigator.mediaDevices.getUserMedia({ audio: true, video: false }); }
+  catch (e) { state.audio = null; toast('마이크 없이 녹화합니다'); }
+}
+function stopAudio() {
+  if (state.audio) state.audio.getTracks().forEach((t) => t.stop());
+  state.audio = null;
+}
 async function startCamera() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     throw Object.assign(new Error('nomedia'), { name: 'NoMedia' });
   }
   stopStream();
-  const wantMic = state.mode === 'vhs' && settings.get('mic');
   const video = { facingMode: { ideal: state.facing }, width: { ideal: 1920 }, height: { ideal: 1440 }, frameRate: { ideal: 30 } };
-  let stream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ video, audio: wantMic });
-  } catch (e) {
-    if (wantMic && (e.name === 'NotAllowedError' || e.name === 'NotFoundError' || e.name === 'NotReadableError')) {
-      stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
-      toast('마이크 없이 녹화합니다');
-    } else throw e;
-  }
+  const stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
   state.stream = stream;
   el.video.srcObject = stream;
   setZoom(state.zoom);
@@ -593,7 +595,7 @@ function startRecording() {
   renderVhsFrame();
   const vs = el.vhs.captureStream(30);
   const tracks = [...vs.getVideoTracks()];
-  if (state.stream) tracks.push(...state.stream.getAudioTracks());
+  if (settings.get('mic') && audioLive()) tracks.push(...state.audio.getAudioTracks());
   const stream = new MediaStream(tracks);
   let rec;
   try {
@@ -790,7 +792,6 @@ function hide(sel) {
 function setModeButtonsEnabled(on) { document.querySelectorAll('.mode').forEach((b) => { b.disabled = !on; }); }
 async function setMode(mode) {
   if (mode === state.mode || state.recording) return;
-  const needMicChange = settings.get('mic') && state.started;
   state.mode = mode;
   el.app.classList.toggle('mode-film', mode === 'film');
   el.app.classList.toggle('mode-vhs', mode === 'vhs');
@@ -803,10 +804,8 @@ async function setMode(mode) {
   el.shutter.setAttribute('aria-label', mode === 'film' ? '사진 찍기' : '녹화 시작');
   updateTopInfo();
   updateHud();
-  // VHS에서만 마이크를 켜고, FILM으로 돌아오면 끕니다.
-  if (needMicChange) {
-    try { await startCamera(); } catch (e) { toast(explainError(e), 4000); }
-  }
+  // 카메라는 다시 켜지 않습니다. VHS에서 처음 한 번만 마이크를 켭니다.
+  if (mode === 'vhs' && state.started) await ensureAudio();
 }
 
 /* ---------------- 시작 ---------------- */
@@ -885,7 +884,8 @@ function bind() {
   optSound.addEventListener('change', () => settings.set('sound', optSound.checked));
   optMic.addEventListener('change', async () => {
     settings.set('mic', optMic.checked);
-    if (state.started && state.mode === 'vhs') { try { await startCamera(); } catch (e) {} }
+    if (!optMic.checked) stopAudio();
+    else if (state.started && state.mode === 'vhs') await ensureAudio();
   });
 
   addEventListener('resize', layout);
@@ -896,9 +896,10 @@ function bind() {
     if (document.hidden) {
       if (state.recording) stopRecording();
       stopStream();
+      stopAudio();
       stopLoop();
     } else if (state.started) {
-      try { await startCamera(); } catch (e) {
+      try { await startCamera(); if (state.mode === 'vhs') await ensureAudio(); } catch (e) {
         state.started = false;
         $('#start').hidden = false;
         $('#startErr').textContent = explainError(e);
