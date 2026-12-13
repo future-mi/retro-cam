@@ -1,12 +1,12 @@
 /* 레트로 캠 — 모든 처리는 기기 안에서만 합니다. 네트워크 요청 없음. */
 'use strict';
 
-const APP_VERSION = 'v4';
+const APP_VERSION = 'v6';
 const $ = (s) => document.querySelector(s);
 
 /* ---------------- 설정 ---------------- */
 const settings = (() => {
-  const def = { stamp: true, sound: true, mic: true };
+  const def = { stamp: true, sound: true, mic: true, ratio: '3:4', autosave: true };
   let v = def;
   try { v = Object.assign({}, def, JSON.parse(localStorage.getItem('retrocam.settings') || '{}')); } catch (e) {}
   return {
@@ -280,14 +280,18 @@ const state = {
   urls: new Map(),
   current: null,
   raf: 0,
-  tick: 0
+  tick: 0,
+  zoom: 1,
+  ratio: RATIOS_DEFAULT()
 };
+function RATIOS_DEFAULT() { const r = settings.get('ratio'); return ['3:4', '9:16', '1:1'].indexOf(r) >= 0 ? r : '3:4'; }
 
 const el = {
   app: $('#app'), video: $('#video'), vhs: $('#vhs'), stamp: $('#stampPreview'), grain: $('#grain'),
   finder: $('#finder'), wrap: $('#finderWrap'), hudL: $('#hudL'), hudR: $('#hudR'), flash: $('#flash'),
   shutter: $('#btnShutter'), flip: $('#btnFlip'), gallery: $('#btnGallery'), count: $('#count'),
-  modeTitle: $('#modeTitle'), topInfo: $('#topInfo'), toast: $('#toast')
+  modeTitle: $('#modeTitle'), topInfo: $('#topInfo'), toast: $('#toast'),
+  ratio: $('#btnRatio'), zoom: $('#zoomPill')
 };
 
 const vhsLow = document.createElement('canvas');
@@ -312,26 +316,80 @@ function isPortrait() {
   if (el.video.videoWidth) return s.h >= s.w;
   return innerHeight >= innerWidth;
 }
-/* 4:3(가로) 또는 3:4(세로)로 가운데 자르기 */
+/* 화면 비율: 짧은 변 / 긴 변 */
+const RATIOS = { '3:4': 3 / 4, '9:16': 9 / 16, '1:1': 1 };
+const RATIO_ORDER = ['3:4', '9:16', '1:1'];
+function currentRatio() { return RATIOS[state.ratio] || RATIOS['3:4']; }
+/* 지금 비율(가로/세로)에 맞는 W/H */
+function targetAR(portrait, ratioKey) {
+  const r = RATIOS[ratioKey || state.ratio] || RATIOS['3:4'];
+  return portrait ? r : 1 / r;
+}
+/* 원본 영상에서 가운데를 잘라 낼 영역 (줌 제외) */
 function cropRect(ar) {
   const { w, h } = sourceSize();
   let sw = w, sh = h;
   if (w / h > ar) sw = h * ar; else sh = w / ar;
   return { sx: (w - sw) / 2, sy: (h - sh) / 2, sw, sh };
 }
+/* 줌까지 반영해 원본을 캔버스에 그리기 */
 function drawSource(ctx, W, H) {
-  const ar = W / H;
-  const c = cropRect(ar);
+  const c = cropRect(W / H);
+  const z = state.zoom;
+  const sw = c.sw / z, sh = c.sh / z;
+  const sx = c.sx + (c.sw - sw) / 2, sy = c.sy + (c.sh - sh) / 2;
   ctx.save();
   if (state.facing === 'user') { ctx.translate(W, 0); ctx.scale(-1, 1); }
-  ctx.drawImage(el.video, c.sx, c.sy, c.sw, c.sh, 0, 0, W, H);
+  ctx.drawImage(el.video, sx, sy, sw, sh, 0, 0, W, H);
   ctx.restore();
+}
+
+/* ---------------- 줌 (두 손가락) ---------------- */
+const ZOOM_MAX = 5;
+function applyPreviewTransform() {
+  const z = state.zoom;
+  const mx = state.facing === 'user' ? -z : z;
+  el.video.style.transform = 'scale(' + mx + ',' + z + ')';
+}
+function setZoom(z, show) {
+  state.zoom = Math.min(ZOOM_MAX, Math.max(1, z));
+  applyPreviewTransform();
+  el.zoom.textContent = state.zoom.toFixed(1) + '×';
+  el.zoom.hidden = !(show || state.zoom > 1.01);
+}
+function bindPinch() {
+  let pinch = null;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  el.finder.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) { pinch = { d: dist(e.touches) || 1, z: state.zoom }; e.preventDefault(); }
+  }, { passive: false });
+  el.finder.addEventListener('touchmove', (e) => {
+    if (pinch && e.touches.length === 2) { e.preventDefault(); setZoom(pinch.z * dist(e.touches) / pinch.d, true); }
+  }, { passive: false });
+  const end = (e) => { if (e.touches.length < 2 && pinch) { pinch = null; setZoom(state.zoom); } };
+  el.finder.addEventListener('touchend', end);
+  el.finder.addEventListener('touchcancel', end);
+  // 아이폰 Safari의 페이지 확대 제스처 막기
+  ['gesturestart', 'gesturechange'].forEach((n) => document.addEventListener(n, (e) => e.preventDefault(), { passive: false }));
+  // 컴퓨터에서 확인할 때: Ctrl+휠
+  el.finder.addEventListener('wheel', (e) => { if (e.ctrlKey) { e.preventDefault(); setZoom(state.zoom * Math.exp(-e.deltaY * 0.01), true); } }, { passive: false });
+  el.zoom.addEventListener('click', () => setZoom(1));
+}
+
+/* ---------------- 비율 전환 ---------------- */
+function setRatio(key) {
+  if (state.recording || !RATIOS[key]) return;
+  state.ratio = key;
+  settings.set('ratio', key);
+  el.ratio.textContent = key;
+  el.ratio.setAttribute('aria-label', '화면 비율 ' + key + ', 눌러서 바꾸기');
+  layout();
 }
 
 /* ---------------- 화면 배치 ---------------- */
 function layout() {
   const W = el.wrap.clientWidth - 24, H = el.wrap.clientHeight;
-  const ar = isPortrait() ? 3 / 4 : 4 / 3;
+  const ar = targetAR(isPortrait());
   let w = W, h = W / ar;
   if (h > H) { h = H; w = H * ar; }
   w = Math.max(100, Math.floor(w)); h = Math.max(100, Math.floor(h));
@@ -379,7 +437,7 @@ async function startCamera() {
   }
   state.stream = stream;
   el.video.srcObject = stream;
-  el.video.classList.toggle('mirror', state.facing === 'user');
+  setZoom(state.zoom);
   try { await el.video.play(); } catch (e) {}
   await new Promise((r) => { if (el.video.videoWidth) r(); else el.video.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 1500); });
   layout();
@@ -397,9 +455,10 @@ function explainError(e) {
 /* ---------------- 그리기 루프 (VHS 미리보기 + 녹화 화면) ---------------- */
 function vhsSizes() {
   const portrait = state.recSize ? state.recSize.portrait : isPortrait();
-  return portrait
-    ? { lw: 270, lh: 360, ow: 540, oh: 720, portrait }
-    : { lw: 360, lh: 270, ow: 720, oh: 540, portrait };
+  const r = RATIOS[state.recSize ? state.recSize.ratio : state.ratio] || RATIOS['3:4'];
+  const short = 540, long = Math.round(short / r / 4) * 4;
+  const ow = portrait ? short : long, oh = portrait ? long : short;
+  return { lw: ow / 2, lh: oh / 2, ow, oh, portrait };
 }
 function makeScanPattern(ctx) {
   const p = document.createElement('canvas');
@@ -471,12 +530,10 @@ async function capturePhoto() {
   el.flash.classList.remove('go'); void el.flash.offsetWidth; el.flash.classList.add('go');
   const when = new Date();
   try {
-    const { w, h } = sourceSize();
-    const portrait = h >= w;
-    const srcLong = Math.max(w, h);
-    const long = Math.max(1280, Math.min(2048, srcLong));
-    const short = Math.round(long * 3 / 4);
-    const W = portrait ? short : long, H = portrait ? long : short;
+    const crop = cropRect(targetAR(isPortrait()));
+    const cropLong = Math.max(crop.sw, crop.sh);
+    const k = Math.max(1280, Math.min(2048, cropLong)) / cropLong;
+    const W = Math.round(crop.sw * k), H = Math.round(crop.sh * k);
 
     // 1) 조금 작게 담았다가 키워서 옛 디카처럼 살짝 부드럽게
     const small = document.createElement('canvas');
@@ -532,7 +589,7 @@ function pickMime() {
 function startRecording() {
   const mime = pickMime();
   if (mime === null || !el.vhs.captureStream) { toast('이 기기에서는 동영상 녹화를 지원하지 않아요', 3500); return; }
-  state.recSize = { portrait: isPortrait() };
+  state.recSize = { portrait: isPortrait(), ratio: state.ratio };
   renderVhsFrame();
   const vs = el.vhs.captureStream(30);
   const tracks = [...vs.getVideoTracks()];
@@ -565,6 +622,7 @@ function startRecording() {
   el.app.classList.add('recording');
   setModeButtonsEnabled(false);
   el.flip.disabled = true;
+  el.ratio.disabled = true;
   updateRecHud();
   state.recTimer = setInterval(updateRecHud, 250);
 }
@@ -575,6 +633,7 @@ function stopRecording() {
   el.app.classList.remove('recording');
   setModeButtonsEnabled(true);
   el.flip.disabled = false;
+  el.ratio.disabled = false;
   try { state.recorder.stop(); } catch (e) {}
   updateHud();
 }
@@ -604,6 +663,7 @@ async function addShot(item) {
   state.shots.unshift(item);
   refreshThumb();
   updateHud();
+  if (settings.get('autosave')) saveItem(item, true);
   try { await Store.add(item); } catch (e) { console.warn('store', e); toast('앱 보관함에 담지 못했어요. 바로 사진 앱에 저장해 주세요.', 3500); }
 }
 function refreshThumb() {
@@ -662,8 +722,9 @@ function fileNameFor(item) {
   const ext = item.type === 'photo' ? 'jpg' : (item.mime.indexOf('mp4') >= 0 ? 'mp4' : (item.mime.indexOf('quicktime') >= 0 ? 'mov' : 'webm'));
   return base + '.' + ext;
 }
-async function saveCurrent() {
-  const item = state.current;
+function saveCurrent() { return saveItem(state.current); }
+/* 사진 앱(기기)에 저장: iOS는 웹이 사진 앱에 직접 쓰지 못해 공유 화면의 ‘이미지 저장’을 거칩니다. 인터넷 전송 없음. */
+async function saveItem(item, auto) {
   if (!item) return;
   const file = new File([item.blob], fileNameFor(item), { type: item.mime });
   // 아이폰: 공유 화면 → ‘이미지 저장’/‘비디오 저장’으로 사진 앱에 넣습니다. (네트워크 전송 아님)
@@ -671,10 +732,14 @@ async function saveCurrent() {
     let ok = false;
     try { ok = navigator.canShare({ files: [file] }); } catch (e) {}
     if (ok) {
-      try { await navigator.share({ files: [file] }); return; }
-      catch (e) { if (e && e.name === 'AbortError') return; }
-    }
+      try { await navigator.share({ files: [file] }); hideSaveBar(); return; }
+      catch (e) {
+        if (e && e.name === 'AbortError') return;
+        if (auto) { showSaveBar(item); return; } // 손가락 터치가 아니라서 막힘 → 저장 버튼 띄우기
+      }
+    } else if (auto) { showSaveBar(item); return; }
   }
+  if (auto) { showSaveBar(item); return; }
   // 대안: 파일로 내려받기 (파일 앱 → 다운로드 폴더)
   const a = document.createElement('a');
   a.href = urlFor(item, 'blob');
@@ -700,6 +765,18 @@ async function deleteCurrent() {
   hide('#viewer');
   if (!$('#gallery').hidden) openGallery();
 }
+
+/* ---------------- 바로 저장 버튼 ---------------- */
+let saveBarItem = null, saveBarTimer = 0;
+function showSaveBar(item) {
+  saveBarItem = item;
+  const bar = $('#saveBar');
+  bar.querySelector('span').textContent = item.type === 'photo' ? '사진 앱에 저장' : '비디오를 사진 앱에 저장';
+  bar.hidden = false;
+  clearTimeout(saveBarTimer);
+  saveBarTimer = setTimeout(hideSaveBar, 8000);
+}
+function hideSaveBar() { $('#saveBar').hidden = true; saveBarItem = null; clearTimeout(saveBarTimer); }
 
 /* ---------------- 오버레이 ---------------- */
 function show(sel) { $(sel).hidden = false; }
@@ -775,6 +852,8 @@ async function begin() {
 
 function bind() {
   $('#btnStart').addEventListener('click', begin);
+  el.ratio.addEventListener('click', () => setRatio(RATIO_ORDER[(RATIO_ORDER.indexOf(state.ratio) + 1) % RATIO_ORDER.length]));
+  bindPinch();
   el.shutter.addEventListener('click', () => {
     if (!state.started) return;
     if (state.mode === 'film') capturePhoto();
@@ -784,17 +863,21 @@ function bind() {
   el.flip.addEventListener('click', async () => {
     if (!state.started || state.recording) return;
     state.facing = state.facing === 'environment' ? 'user' : 'environment';
+    state.zoom = 1;
     try { await startCamera(); } catch (e) { toast(explainError(e), 4000); }
   });
   document.querySelectorAll('.mode').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
   el.gallery.addEventListener('click', () => { if (!state.recording) openGallery(); });
   $('#btnSettings').addEventListener('click', () => { if (!state.recording) show('#settings'); });
   $('#btnSave').addEventListener('click', saveCurrent);
+  $('#saveBar').addEventListener('click', () => { const it = saveBarItem; hideSaveBar(); saveItem(it); });
   $('#btnDelete').addEventListener('click', deleteCurrent);
   document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => hide('#' + b.closest('.overlay').id)));
   $('#settings').addEventListener('click', (e) => { if (e.target.id === 'settings') hide('#settings'); });
 
-  const optStamp = $('#optStamp'), optSound = $('#optSound'), optMic = $('#optMic');
+  const optStamp = $('#optStamp'), optSound = $('#optSound'), optMic = $('#optMic'), optAuto = $('#optAuto');
+  optAuto.checked = settings.get('autosave');
+  optAuto.addEventListener('change', () => settings.set('autosave', optAuto.checked));
   optStamp.checked = settings.get('stamp');
   optSound.checked = settings.get('sound');
   optMic.checked = settings.get('mic');
@@ -832,6 +915,8 @@ function init() {
   makeGrain();
   startScreenStamp();
   bind();
+  setRatio(state.ratio);
+  setZoom(1);
   updateTopInfo();
   layout();
   loadShots();
